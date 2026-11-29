@@ -82,7 +82,6 @@ export default function ScoutPage({ data, deals }) {
           </div>
         )}
         <p className="scout-period">{dayLabel(from)} 〜 {dayLabel(to)} の表を出しています</p>
-        {!member?.scout && <p className="muted" style={{ marginBottom: 0 }}>担当者が未設定です。「設定」の女性の「編集」で、担当者（スカウト）の名前を入れてください。</p>}
       </div>
 
       <ScoutSheet key={`${memberId}|${from}|${to}`} member={member} shop={shop} baseRows={baseRows} cfg={cfg} from={from} to={to} />
@@ -92,6 +91,8 @@ export default function ScoutPage({ data, deals }) {
 
 function ScoutSheet({ member, shop, baseRows, cfg, from, to }) {
   const [edits, setEdits] = useState({}); // { 登録のID: { memo } }  画面で書いた備考（保存するExcel・PDFにだけ入る）。勤務は自動
+  // 担当者：画面で打てる。打った名前は、この表（Excel・PDF）にだけ入る。覚えない（設定の名前は変わらない）
+  const [scout, setScout] = useState(member?.scout || "");
   const [capturing, setCapturing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -129,7 +130,7 @@ function ScoutSheet({ member, shop, baseRows, cfg, from, to }) {
     try {
       const mod = await import("exceljs/dist/exceljs.min.js");
       const ExcelJS = mod.default || mod;
-      const buf = await buildScoutXlsx(ExcelJS, { name, shop, scout: member?.scout || "", rows, cfg, totals });
+      const buf = await buildScoutXlsx(ExcelJS, { name, shop, scout: scout.trim(), rows, cfg, totals });
       await saveBlob(new Blob([buf], { type: XLSX_MIME }), xlsxFileName(name, from, to), setMsg);
     } catch (e) {
       setMsg("Excelを作れませんでした。もう一度お試しください。（" + ((e && e.message) || e) + "）");
@@ -166,7 +167,7 @@ function ScoutSheet({ member, shop, baseRows, cfg, from, to }) {
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
-        <span className="muted">{msg || (empty ? "この期間の登録はありません。" : "備考は、黄色い枠に書けます（保存するExcel・PDFにだけ入ります。登録は変わりません）。")}</span>
+        <span className="muted">{msg || (empty ? "この期間の登録はありません。" : "担当者と備考は、黄色い枠に書けます（保存するExcel・PDFにだけ入ります。登録・設定は変わりません）。")}</span>
         <div className="row">
           {inLine && <a className="btn primary" href={externalBrowserUrl()} target="_blank" rel="noreferrer">Safari／Chromeで開く</a>}
           <button className="btn primary" onClick={saveXlsx} disabled={busy || empty}>Excelで保存</button>
@@ -178,7 +179,9 @@ function ScoutSheet({ member, shop, baseRows, cfg, from, to }) {
         <div className={"scout-sheet" + (capturing ? " capturing" : "")} ref={sheetRef}>
           <div className="scout-title">{name}さん　勤務・報酬実績</div>
           <table className="scout-info">
-            <tbody><tr><th>店舗</th><td>{shop}</td><th>担当者</th><td>{member?.scout || ""}</td></tr></tbody>
+            <tbody><tr><th>店舗</th><td>{shop}</td><th>担当者</th><td className="scout-who">
+              {capturing ? scout.trim() : <input type="text" value={scout} maxLength={40} onChange={(e) => setScout(e.target.value)} placeholder="ここに書けます" aria-label="担当者" />}
+            </td></tr></tbody>
           </table>
           <table className="scout-table">
             <thead>

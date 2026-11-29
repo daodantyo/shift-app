@@ -229,3 +229,7 @@
 .cm-root .sum-detail-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 .cm-root .sum-detail-row .muted { overflow-wrap: anywhere; }
 .cm-root .sum-detail-row .btn.small { min-height: 34px; padding: 5px 14px; }
+/* 担当者：表の上で、その場で打てる（備考と同じ黄色い枠） */
+.cm-root .scout-info td.scout-who input { width: 100%; min-width: 0; border: 0; border-radius: 4px; padding: 3px 4px; background: #fffbe8; color: inherit; font: inherit; }
+.cm-root .scout-info td.scout-who input:focus { outline: 2px solid rgba(224,165,51,.6); }
+.cm-root .scout-info td.scout-who input::placeholder { color: #a39a7d; }
