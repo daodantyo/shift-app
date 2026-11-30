@@ -10,6 +10,11 @@ import { AuthScreen, VerifyScreen } from "./Auth";
 import { useShopId, DEFAULT_LIFF_ID } from "./shop";
 import MemoPad from "./MemoPad";
 import TabMenu from "./TabMenu";
+import {
+  MAGNUM_MAX_DAYS, XLSX_MIME, buildMagnumXlsx, downloadBlob, loadMagnumPrefs, magnumDates, magnumFileName,
+  magnumTable, parseYmd, saveMagnumPrefs, ymd as magnumYmd,
+} from "./magnum";
+import { isLineBrowser } from "./commission/env";
 import InterviewTab from "./InterviewTab";
 // 「報酬」タブ(旧・報酬管理)。Excel や PDF の重い部品を含むので、開いたときだけ読み込む
 const CommissionApp = lazy(() => import("./commission/CommissionApp"));
@@ -272,6 +277,7 @@ function CabShift({ user, shopId }) {
   const [castLine, setCastLine] = useState({}); // 名前↔LINE対応表
   const [lotteryData, setLotteryData] = useState({}); // 抽選の記録
   const [lineModal, setLineModal] = useState(null); // LINE送信モーダル
+  const [magnumModal, setMagnumModal] = useState(null); // マグナム書き出しの小さい窓 { start, days, code, shop, busy, msg }
   const [lineSending, setLineSending] = useState(false);
   // 以前(1店舗だけの頃)のデータを、このお店に引き継ぐための状態
   const [shopHasData, setShopHasData] = useState(true);
@@ -885,6 +891,41 @@ function CabShift({ user, shopId }) {
     URL.revokeObjectURL(url);
   };
 
+  // マグナム書き出し: 出勤を、見本の Excel(シート「スケジュール」)と同じ形で出す(形の決まりは magnum.js)
+  const openMagnum = () => {
+    const p = loadMagnumPrefs();
+    setMagnumModal({ start: magnumYmd(new Date()), days: String(p.days), code: p.code, shop: p.shop, busy: false, msg: "" });
+  };
+  const runMagnum = async () => {
+    const m = magnumModal;
+    if (!m || m.busy) return;
+    const fail = (msg) => setMagnumModal((x) => (x ? { ...x, msg, busy: false } : x));
+    if (isLineBrowser()) return fail("LINEの中のブラウザでは保存できません。パソコン、またはスマホの Safari／Chrome で開き直してください。");
+    const code = m.code.trim();
+    const shop = m.shop.trim();
+    const days = Number(m.days);
+    if (!parseYmd(m.start)) return fail("開始日を選んでください。");
+    if (!Number.isInteger(days) || days < 1 || days > MAGNUM_MAX_DAYS) return fail(`日数は、1〜${MAGNUM_MAX_DAYS} の数で入れてください。`);
+    if (!code) return fail("店舗コードを入れてください。");
+    if (!shop) return fail("店舗名を入れてください。");
+    const dates = magnumDates(m.start, days);
+    const table = magnumTable({ code, shop, cast, dates, getShift });
+    if (table.rows.length === 0) return fail("キャストがいません。");
+    if (table.workCells === 0) return fail("この期間に出勤データがありません。");
+    setMagnumModal((x) => (x ? { ...x, busy: true, msg: "Excelを作っています..." } : x));
+    try {
+      const mod = await import("exceljs/dist/exceljs.min.js");
+      const ExcelJS = mod.default || mod;
+      const buf = await buildMagnumXlsx(ExcelJS, table);
+      const name = magnumFileName(dates[0].ymd, dates[dates.length - 1].ymd);
+      downloadBlob(new Blob([buf], { type: XLSX_MIME }), name);
+      saveMagnumPrefs({ code, shop, days });
+      setMagnumModal((x) => (x ? { ...x, busy: false, msg: `「${name}」をダウンロードしました（女性${table.rows.length}人・出勤${table.workCells}件）。` } : x));
+    } catch (e) {
+      fail("Excelを作れませんでした。もう一度お試しください。（" + ((e && e.message) || e) + "）");
+    }
+  };
+
   // LINEお知らせ用に書き出す(送信ツールが読み込むファイル)
   // 各キャストの、指定期間のシフト内容(休みも含む)をまとめて出力する
   const exportLineNotify = (dateList, label) => {
@@ -1261,6 +1302,7 @@ function CabShift({ user, shopId }) {
             <div style={{ textAlign: "right", marginBottom: 12, display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
               <button onClick={() => { const pad = (n) => String(n).padStart(2, "0"); const l = `${dates[0].getFullYear()}-${pad(dates[0].getMonth() + 1)}-${pad(dates[0].getDate())}`; exportShiftCSV(dates, l); }} style={{ background: "linear-gradient(135deg, #7ED9A7, #4CBF87)", border: "none", borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontWeight: 700, fontSize: 13, color: "#fff", boxShadow: "0 2px 8px rgba(76,191,135,0.3)" }}>📥 この週をCSV書き出し</button>
               {fullFeatures && <button onClick={() => { const pad = (n) => String(n).padStart(2, "0"); const l = `${dates[0].getFullYear()}-${pad(dates[0].getMonth() + 1)}-${pad(dates[0].getDate())}`; exportShiftCSV(dates, l); }} style={{ background: "linear-gradient(135deg, #C9A0FF, #9B6DE0)", border: "none", borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontWeight: 700, fontSize: 13, color: "#fff", boxShadow: "0 2px 8px rgba(155,109,224,0.3)" }}>🔄 Venrey用に書き出し</button>}
+              {fullFeatures && <button onClick={openMagnum} style={{ background: "linear-gradient(135deg, #FFB26B, #F07C2A)", border: "none", borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontWeight: 700, fontSize: 13, color: "#fff", boxShadow: "0 2px 8px rgba(240,124,42,0.3)" }}>📊 マグナム書き出し</button>}
               {fullFeatures && <button onClick={() => openLineModal(dates)} style={{ background: "linear-gradient(135deg, #06C755, #04A544)", border: "none", borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontWeight: 700, fontSize: 13, color: "#fff", boxShadow: "0 2px 8px rgba(6,199,85,0.3)" }}>📩 LINEで送信</button>}
             </div>
 
@@ -2510,6 +2552,46 @@ function CabShift({ user, shopId }) {
                 />
                 <button onClick={() => { addPlan(dateStr, newPlanType, newPlanText); setNewPlanText(""); }} style={{ width: "100%", background: "linear-gradient(135deg, #FFB6D5, #FF8FAB)", color: "#fff", border: "none", borderRadius: 10, padding: "11px 0", fontWeight: 800, fontSize: 14, cursor: "pointer", marginBottom: 8 }}>追加する</button>
                 <button onClick={() => { setScheduleDayModal(null); setNewPlanText(""); }} style={{ width: "100%", background: "#fff", color: "#888", border: "1px solid #ddd", borderRadius: 10, padding: "9px 0", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>閉じる</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {magnumModal && (() => {
+        const m = magnumModal;
+        const set = (patch) => setMagnumModal((x) => (x ? { ...x, ...patch, msg: "" } : x));
+        const dates = magnumDates(m.start, Number.isInteger(Number(m.days)) && Number(m.days) >= 1 && Number(m.days) <= MAGNUM_MAX_DAYS ? Number(m.days) : 0);
+        const input = { width: "100%", boxSizing: "border-box", padding: "9px 10px", borderRadius: 8, border: "1.5px solid #F0C9A0", fontSize: 15, fontFamily: "inherit", marginTop: 4 };
+        const label = { display: "block", fontSize: 12, fontWeight: 700, color: "#9A5A1E", marginBottom: 12 };
+        const done = m.msg.startsWith("「");
+        const bad = m.msg && !done && !m.busy;
+        return (
+          <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }} onClick={() => !m.busy && setMagnumModal(null)}>
+            <div style={{ background: "#fff", borderRadius: 20, padding: 24, width: 360, maxWidth: "92vw", maxHeight: "88vh", overflowY: "auto", border: "2px solid #F07C2A" }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 4, color: "#C45E10" }}>📊 マグナム書き出し</div>
+              <div style={{ fontSize: 12, color: "#888", marginBottom: 14, lineHeight: 1.6 }}>出勤を、マグナム用の Excel（シート「スケジュール」）にして、ダウンロードします。休みと、時間を入れていない日は、空のマスです。</div>
+              <label style={label}>開始日
+                <input type="date" style={input} value={m.start} onChange={(e) => set({ start: e.target.value })} />
+              </label>
+              <label style={label}>日数（1〜{MAGNUM_MAX_DAYS}）
+                <input type="number" min="1" max={MAGNUM_MAX_DAYS} inputMode="numeric" style={input} value={m.days} onChange={(e) => set({ days: e.target.value })} />
+              </label>
+              <label style={label}>店舗コード
+                <input type="text" style={input} value={m.code} onChange={(e) => set({ code: e.target.value })} />
+              </label>
+              <label style={label}>店舗名
+                <input type="text" style={input} value={m.shop} onChange={(e) => set({ shop: e.target.value })} />
+              </label>
+              <div style={{ fontSize: 12, color: "#666", background: "#FFF6EC", borderRadius: 8, padding: "8px 10px", marginBottom: 12, lineHeight: 1.6 }}>
+                {dates.length > 0 ? `${dates[0].ymd} 〜 ${dates[dates.length - 1].ymd}（${dates.length}日）／女性${cast.length}人` : "開始日と日数を入れてください。"}
+              </div>
+              {m.msg && (
+                <div style={{ fontSize: 12, fontWeight: 700, lineHeight: 1.6, marginBottom: 12, padding: "8px 10px", borderRadius: 8, background: bad ? "#FFEBEE" : "#E8F5E9", color: bad ? "#B71C1C" : "#1B5E20" }}>{m.msg}</div>
+              )}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={() => setMagnumModal(null)} disabled={m.busy} style={{ flex: 1, padding: "11px 0", borderRadius: 10, border: "1px solid #ccc", background: "#fff", color: "#666", fontWeight: 700, fontSize: 14, cursor: m.busy ? "default" : "pointer" }}>{done ? "閉じる" : "やめる"}</button>
+                <button onClick={runMagnum} disabled={m.busy} style={{ flex: 2, padding: "11px 0", borderRadius: 10, border: "none", background: "linear-gradient(135deg, #FFB26B, #F07C2A)", color: "#fff", fontWeight: 800, fontSize: 14, cursor: m.busy ? "default" : "pointer", opacity: m.busy ? 0.6 : 1 }}>{m.busy ? "作っています..." : "書き出す"}</button>
               </div>
             </div>
           </div>
