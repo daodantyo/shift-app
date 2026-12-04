@@ -171,7 +171,8 @@
 .cm-root .scout-range .btn { padding: 10px 22px; font-size: 15px; font-weight: 700; }
 .cm-root .scout-dates { margin-top: 12px; max-width: 420px; }
 .cm-root .scout-period { margin: 12px 0 0; font-size: 14px; color: var(--navy); font-weight: 600; }
-.cm-root .scout-table td.memo input::placeholder { color: #a39a7d; }
+.cm-root .scout-table td.memo input::placeholder, .cm-root .scout-table td.hrs input::placeholder { color: #a39a7d; }
+.cm-root .scout-table th.hrs, .cm-root .scout-table td.hrs { min-width: 112px; }
 /* 登録：店舗ごとのまとまり（同じ日に、店舗が2つ以上） */
 .cm-root .in-shop { border: 1px solid #cfd6e0; background: #fcfdff; border-radius: 12px; padding: 12px; margin-top: 14px; }
 .cm-root .in-shop-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--navy); font-size: 15px; }
