@@ -90,7 +90,7 @@ export default function ScoutPage({ data, deals }) {
 }
 
 function ScoutSheet({ member, shop, baseRows, cfg, from, to }) {
-  const [edits, setEdits] = useState({}); // { 登録のID: { memo } }  画面で書いた備考（保存するExcel・PDFにだけ入る）。勤務は自動
+  const [edits, setEdits] = useState({}); // { 登録のID: { memo, hours } }  画面で書いた備考・勤務時間（保存するExcel・PDFにだけ入る）。勤務は自動
   // 担当者：画面で打てる。打った名前は、この表（Excel・PDF）にだけ入る。覚えない（設定の名前は変わらない）
   const [scout, setScout] = useState(member?.scout || "");
   const [capturing, setCapturing] = useState(false);
@@ -100,8 +100,9 @@ function ScoutSheet({ member, shop, baseRows, cfg, from, to }) {
   const inLine = isLineBrowser();
 
   const rows = useMemo(
-    () => baseRows.map((r) => ({ ...r, ...(edits[r.id] || {}) })),
-    [baseRows, edits]
+    // 勤務時間：その日の登録に入っているものを優先。無ければ、女性の設定の勤務時間（画面で直したものが、さらに先）
+    () => baseRows.map((r) => ({ ...r, hours: r.hours || member?.hours || "", ...(edits[r.id] || {}) })),
+    [baseRows, edits, member]
   );
   const totals = useMemo(() => scoutTotals(rows, cfg), [rows, cfg]);
   const name = member?.name || "（削除済）";
@@ -167,7 +168,7 @@ function ScoutSheet({ member, shop, baseRows, cfg, from, to }) {
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
-        <span className="muted">{msg || (empty ? "この期間の登録はありません。" : "担当者と備考は、黄色い枠に書けます（保存するExcel・PDFにだけ入ります。登録・設定は変わりません）。")}</span>
+        <span className="muted">{msg || (empty ? "この期間の登録はありません。" : "担当者・勤務時間・備考は、黄色い枠に書けます（保存するExcel・PDFにだけ入ります。登録・設定は変わりません）。")}</span>
         <div className="row">
           {inLine && <a className="btn primary" href={externalBrowserUrl()} target="_blank" rel="noreferrer">Safari／Chromeで開く</a>}
           <button className="btn primary" onClick={saveXlsx} disabled={busy || empty}>Excelで保存</button>
@@ -185,13 +186,15 @@ function ScoutSheet({ member, shop, baseRows, cfg, from, to }) {
           </table>
           <table className="scout-table">
             <thead>
-              <tr><th>日付</th><th>勤務時間</th><th>予約</th><th className="w">勤務</th><th className="num">コース</th><th className="num">女子給</th><th className="memo">備考</th></tr>
+              <tr><th>日付</th><th className="hrs">勤務時間</th><th>予約</th><th className="w">勤務</th><th className="num">コース</th><th className="num">女子給</th><th className="memo">備考</th></tr>
             </thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id}>
                   <td className="c">{dayLabel(r.date)}</td>
-                  <td className="c">{r.hours}</td>
+                  <td className="c hrs">
+                    {capturing ? r.hours : <input type="text" value={r.hours} maxLength={20} onChange={(e) => edit(r.id, { hours: e.target.value })} placeholder="ここに書けます" aria-label="勤務時間" />}
+                  </td>
                   <td className="c">{r.reserve}</td>
                   <td className="c w">{r.work}</td>
                   <td className="num">{r.coursePrice ? comma(r.coursePrice) + "円" : ""}</td>
