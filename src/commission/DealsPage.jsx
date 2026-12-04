@@ -61,6 +61,9 @@ const formFromDeal = (d) => {
 
 const shortDate = (date) => String(date || "").slice(5).replace("-", "/");
 
+// 保存の返事が、この時間(ミリ秒)たっても来ないとき、「通信がおそいか、切れています」と出す
+export const SLOW_SAVE_MS = 8000;
+
 // スマホ用：登録1件ぶんのカード（日付・女性・金額と、「編集」「削除」のボタンが、横に動かさなくても見える）
 function DealCard({ d, name, onEdit, onDelete, onPaid }) {
   const opt = d.optionName || (num(d.option) ? yen(d.option) : "");
@@ -232,6 +235,8 @@ export default function DealsPage({ data, deals, api, goSettings, editRequest })
   const [filterMonth, setFilterMonth] = useState(monthKey(todayStr()));
   const [filterMember, setFilterMember] = useState("");
   const [saving, setSaving] = useState(false);
+  const [slow, setSlow] = useState(false); // 保存の返事が、なかなか来ない（通信がおそい・切れている）
+  const [listNote, setListNote] = useState(""); // 保存したあと、一覧の月・女性の絞りこみを切りかえたときの、お知らせ
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   // 女性を選び直したら、その女性の店舗名・勤務時間を、1つ目の店舗に、自動で入れる
@@ -262,6 +267,21 @@ export default function DealsPage({ data, deals, api, goSettings, editRequest })
   const ready = memberIds.length > 0;
   const valid = form.date && form.memberId;
 
+  // 保存した登録が、いまの一覧の絞りこみ（月・女性）に合わないと、保存できたのに一覧に出ない。そのときは、その登録が見える絞りこみに切りかえて、お知らせする
+  const showSaved = (date, memberId) => {
+    const notes = [];
+    const m = monthKey(date);
+    if (filterMonth && m && filterMonth !== m) {
+      setFilterMonth(m);
+      notes.push(`${m.slice(0, 4)}年${Number(m.slice(5, 7))}月の一覧に切りかえました（登録した日が、その月のため）。`);
+    }
+    if (filterMember && filterMember !== memberId) {
+      setFilterMember("");
+      notes.push("女性は「全員」に切りかえました。");
+    }
+    setListNote(notes.join(""));
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     if (!valid || saving) return;
@@ -271,6 +291,7 @@ export default function DealsPage({ data, deals, api, goSettings, editRequest })
     }
     setFormErr("");
     setSaving(true);
+    const slowTimer = setTimeout(() => setSlow(true), SLOW_SAVE_MS);
     let done = 0;
     try {
       if (editId) {
@@ -282,12 +303,14 @@ export default function DealsPage({ data, deals, api, goSettings, editRequest })
           done++;
         }
       }
+      showSaved(form.date, form.memberId);
       setForm(withDefaults({ ...EMPTY, date: form.date }, form.memberId));
       setExtras([]);
       setEditId(null);
       setResetKey((k) => k + 1);
     } catch (err) {
       if (!editId && done > 0) {
+        showSaved(form.date, form.memberId);
         // 途中まで保存できた：保存できた店舗は、入力から外す（もう一度押しても、重ならないように）
         const [h, ...t] = blocks.slice(done);
         setForm((f) => ({ date: f.date, memberId: f.memberId, ...h }));
@@ -298,6 +321,8 @@ export default function DealsPage({ data, deals, api, goSettings, editRequest })
         setFormErr(editId ? "更新できませんでした。もう一度お試しください。" : "登録できませんでした。もう一度お試しください。");
       }
     } finally {
+      clearTimeout(slowTimer);
+      setSlow(false);
       setSaving(false);
     }
   };
@@ -384,27 +409,33 @@ export default function DealsPage({ data, deals, api, goSettings, editRequest })
         )}
 
         {formErr && <div className="auth-err" style={{ marginTop: 10 }}>{formErr}</div>}
+        {saving && slow && (
+          <div className="banner" role="status" style={{ margin: "10px 0 0" }}>
+            <span>まだ、保存の返事が来ていません。通信がおそいか、切れています。つながると、自動で保存されます。このページを閉じずに、お待ちください（もう一度押すと、二重に登録されるおそれがあります）。</span>
+          </div>
+        )}
 
         <div className="row" style={{ marginTop: 12, justifyContent: "flex-end" }}>
           {!form.memberId && <span className="muted">女性を選ぶと登録できます</span>}
           {editId && <button type="button" className="btn" onClick={cancelEdit}>キャンセル</button>}
-          <button type="submit" className="btn accent" disabled={!valid || saving}>{editId ? "更新する" : extras.length > 0 ? `${extras.length + 1}店舗ぶんを登録する` : "登録する"}</button>
+          <button type="submit" className="btn accent" disabled={!valid || saving}>{saving ? "保存しています…" : editId ? "更新する" : extras.length > 0 ? `${extras.length + 1}店舗ぶんを登録する` : "登録する"}</button>
         </div>
       </form>
 
       <div className="card">
         <h2>登録一覧</h2>
         <div className="row" style={{ marginBottom: 10 }}>
-          <select value={filterMonth} onChange={(e) => setFilterMonth(e.target.value)} className="btn">
+          <select value={filterMonth} onChange={(e) => { setFilterMonth(e.target.value); setListNote(""); }} className="btn">
             <option value="">全期間</option>
             {months.map((m) => <option key={m} value={m}>{m.replace("-", "年")}月</option>)}
           </select>
-          <select value={filterMember} onChange={(e) => setFilterMember(e.target.value)} className="btn">
+          <select value={filterMember} onChange={(e) => { setFilterMember(e.target.value); setListNote(""); }} className="btn">
             <option value="">全員</option>
             {Object.keys(members).map((id) => <option key={id} value={id}>{members[id].name}</option>)}
           </select>
           <span className="muted">{shown.length}件 / 売上 {yen(shownSales)} / 計 {yen(shownTake)} / 手取り {yen(shownNet)}</span>
         </div>
+        {listNote && <div className="banner" role="status" style={{ margin: "0 0 10px" }}><span>{listNote}</span></div>}
         {shown.length === 0 ? <div className="empty">登録がありません</div> : (<>
           <div className="deal-cards">
             {shown.map((d) => (
