@@ -96,32 +96,38 @@ export default function ShiftRequestForm({ shopId }) {
   // お店が「キャストさんのページの鍵」をかけているか(null = まだ読んでいない)。かかっているとき、パスワードは、このスマホには届かない。
   // 合っているかだけを、データベースに聞く(src/staff-lock.js)
   const [locked, setLocked] = useState(null);
-  const [verified, setVerified] = useState(null); // { castId, pw } 合っていたもの
+  const [verified, setVerified] = useState(null); // 本人と確かめられたもの。{ castId, pw }(パスワード) か { castId, line: true }(LINE の登録)
   const [checking, setChecking] = useState(false);
+  const [autoChecking, setAutoChecking] = useState(false); // 名前を選んだあと、聞かずに確かめているあいだ
   const rememberPw = (castId, pw) => { try { localStorage.setItem("shiftReqPw_" + castId, pw); } catch {} };
   // パスワードが未設定の子は、そのまま進める(鍵がかかっていないときだけ)
   const passOk = locked === null ? false : locked ? !!verified && verified.castId === selectedCastId : !castPassword || savedPw === castPassword;
 
   // 鍵がかかっているとき: パスワードが合っているか聞く。"ok" / "wrong" / "error"(通信できない)
-  const askPassword = async (castId, pw) => {
-    const key = pwToKey(pw);
-    if (!key) return "wrong";
-    try { await get(ref(db, `${shopBase}/castCheck/${castId}/${key}`)); return "ok"; }
+  // 「合っているときだけ読める場所」を読んでみる(中身は、いつも空)
+  const probe = async (path) => {
+    try { await get(ref(db, `${shopBase}/${path}`)); return "ok"; }
     catch (e) { return /permission/i.test(String((e && (e.code || e.message)) || e)) ? "wrong" : "error"; }
   };
+  const askPassword = (castId, pw) => { const key = pwToKey(pw); return key ? probe(`castCheck/${castId}/${key}`) : Promise.resolve("wrong"); };
+  const lineId = (profile && profile.userId) || "";
   useEffect(() => onValue(ref(db, `${shopBase}/staffLock`), (s) => setLocked(s.val() === true), () => setLocked(false)), [shopBase]);
-  // 前に入れたパスワードを覚えていれば、聞かずに確かめる
+  // 聞かずに確かめる: ① 開いている LINE が、その人の登録と同じ ② 前に入れたパスワードを覚えている
   useEffect(() => {
-    if (!locked || !selectedCastId || !savedPw) return undefined;
+    if (!locked || !selectedCastId || (!lineId && !savedPw)) return undefined;
     let off = false;
-    setChecking(true);
-    askPassword(selectedCastId, savedPw).then((r) => {
+    setAutoChecking(true);
+    (async () => {
+      if (lineId && (await probe(`lineCheck/${selectedCastId}/${lineId}`)) === "ok") return { castId: selectedCastId, line: true };
+      if (savedPw && (await askPassword(selectedCastId, savedPw)) === "ok") return { castId: selectedCastId, pw: savedPw.trim() };
+      return null;
+    })().then((v) => {
       if (off) return;
-      if (r === "ok") setVerified({ castId: selectedCastId, pw: savedPw.trim() });
-      setChecking(false);
+      if (v) setVerified(v);
+      setAutoChecking(false);
     });
-    return () => { off = true; setChecking(false); };
-  }, [locked, selectedCastId]);
+    return () => { off = true; setAutoChecking(false); };
+  }, [locked, selectedCastId, lineId]);
 
   const tryUnlock = async () => {
     if (locked) {
@@ -234,7 +240,8 @@ export default function ShiftRequestForm({ shopId }) {
     setError("");
     setSubmitting(true);
     // 鍵がかかっているときは、本人の確かめのために、合っていたパスワードをつけて送る(お店のログインだけが読める場所に入る)
-    const proof = locked && verified ? { pw: pwToKey(verified.pw) } : {};
+    // LINE の登録で確かめた人は、パスワードなし(LINE の ID が、登録と同じかを、データベースが見る)
+    const proof = locked && verified && verified.pw ? { pw: pwToKey(verified.pw) } : {};
     // お知らせLINE送信用:この子の名前とLINEの対応を1か所にまとめて保存(最新の1件だけ残す)
     if (profile?.userId) {
       set(ref(db, `${shopBase}/castLine/${selectedCastId}`), {
@@ -268,9 +275,9 @@ export default function ShiftRequestForm({ shopId }) {
         // 保存に失敗したら、はっきり知らせてもう一度押せるようにする
         setSubmitting(false);
         if (locked && /permission/i.test(String((e && (e.code || e.message)) || e))) {
-          // 開いているあいだに、お店がパスワードを変えた。もう一度、入れてもらう(選んだ日と時間は、消さない)
+          // 開いているあいだに、お店がパスワードや LINE の登録を変えた。パスワードを入れてもらう(選んだ日と時間は、消さない)
           setVerified(null);
-          setPwError("パスワードが変わったようです。お店に聞いて、もう一度入れてください");
+          setPwError("もう一度、確かめが必要です。パスワードを入れてください（わからないときは、お店に聞いてください）");
           window.scrollTo(0, 0);
           return;
         }
@@ -431,10 +438,10 @@ export default function ShiftRequestForm({ shopId }) {
       </div>
 
       {/* 名前を選んだあとのパスワード確認 */}
-      {selectedCastId && !passOk && locked === null && (
+      {selectedCastId && !passOk && (locked === null || autoChecking) && (
         <div style={{ textAlign: "center", color: "#D4789F", padding: 16 }}>読み込み中...</div>
       )}
-      {selectedCastId && !passOk && locked !== null && (
+      {selectedCastId && !passOk && locked !== null && !autoChecking && (
         <div style={{ background: "#fff", borderRadius: 14, padding: "20px 18px", marginBottom: 16, border: "2px solid #FFC93C" }}>
           <div style={{ textAlign: "center", fontSize: 28, marginBottom: 4 }}>🔑</div>
           <div style={{ textAlign: "center", fontWeight: 800, fontSize: 15, color: "#5C3344", marginBottom: 2 }}>

@@ -18,20 +18,26 @@
           "settings": { ".read": true }
         },
         "staffLock": { ".read": true },
+        "lockRules2": { ".read": true },
         "castCheck": {
           "$castId": {
             "$pw": { ".read": "root.child('shops/' + $shopId + '/castPw/' + $castId).val() === $pw" }
           }
         },
+        "lineCheck": {
+          "$castId": {
+            "$lineId": { ".read": "root.child('shops/' + $shopId + '/castLine/' + $castId + '/lineUserId').val() === $lineId" }
+          }
+        },
         "shiftRequests": {
           "$id": {
-            ".write": "!data.exists() && newData.child('status').val() === 'pending' && newData.hasChild('castId') && (root.child('shops/' + $shopId + '/staffLock').val() !== true || (newData.child('castId').isString() && newData.child('pw').isString() && newData.child('pw').val() === root.child('shops/' + $shopId + '/castPw/' + newData.child('castId').val()).val()))"
+            ".write": "!data.exists() && newData.child('status').val() === 'pending' && newData.hasChild('castId') && (root.child('shops/' + $shopId + '/staffLock').val() !== true || (newData.child('castId').isString() && ((newData.child('pw').isString() && newData.child('pw').val() === root.child('shops/' + $shopId + '/castPw/' + newData.child('castId').val()).val()) || (newData.child('lineUserId').isString() && newData.child('lineUserId').val() === root.child('shops/' + $shopId + '/castLine/' + newData.child('castId').val() + '/lineUserId').val()))))"
           }
         },
         "castLine": {
           ".read": "root.child('shops/' + $shopId + '/staffLock').val() !== true",
           "$castId": {
-            ".write": "newData.child('lineUserId').isString() && newData.hasChild('castId') && (root.child('shops/' + $shopId + '/staffLock').val() !== true || (newData.child('pw').isString() && newData.child('pw').val() === root.child('shops/' + $shopId + '/castPw/' + $castId).val()))"
+            ".write": "newData.child('lineUserId').isString() && newData.hasChild('castId') && (root.child('shops/' + $shopId + '/staffLock').val() !== true || (newData.child('pw').isString() && newData.child('pw').val() === root.child('shops/' + $shopId + '/castPw/' + $castId).val()) || (data.exists() && data.child('lineUserId').val() === newData.child('lineUserId').val()))"
           }
         },
         "lineCast": {

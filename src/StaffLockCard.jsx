@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { ref, update } from "firebase/database";
 import { db, DB_URL } from "./firebase";
-import { castWithoutPassword, lockConfirmText, lockUpdates, outsideView, unlockUpdates } from "./staff-lock";
+import { castWithoutProof, lockConfirmText, lockUpdates, outsideView, unlockUpdates } from "./staff-lock";
 
 const S = {
   note: { fontSize: 12, color: "#777", lineHeight: 1.7 },
@@ -14,16 +14,17 @@ export default function StaffLockCard({ shopId, locked, cast, castPw, castLine, 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null); // { ok, text }
   const base = `shops/${shopId}`;
-  const missing = castWithoutPassword(cast, castPw);
+  const missing = castWithoutProof(cast, castPw, lineShop ? castLine : null);
+  const hasPasswords = Object.keys(castPw || {}).length > 0;
 
   const lock = async () => {
     setMsg(null); setBusy(true);
     try {
       // 新しいルールが入っていないうちに押しても、守れないし、キャストさんのページが止まる。先に、外から確かめる
-      const ready = await outsideView(DB_URL, `${base}/staffLock`);
+      const ready = await outsideView(DB_URL, `${base}/lockRules2`);
       if (ready === "error") { setMsg({ ok: false, text: "通信できませんでした。電波を確かめて、もう一度押してください。" }); return; }
       if (ready === "closed") { setMsg({ ok: false, text: "まだ、かけられません。先に、Firebase の「ルール」の貼りかえが必要です。" }); return; }
-      if (!window.confirm(lockConfirmText(missing))) return;
+      if (!window.confirm(lockConfirmText(missing, lineShop))) return;
       await update(ref(db, base), lockUpdates({ cast, castPw, castLine }));
       const seen = await Promise.all([outsideView(DB_URL, `${base}/castPw`), outsideView(DB_URL, `${base}/castLine`)]);
       if (seen.includes("open")) setMsg({ ok: false, text: "かけましたが、まだ外から読めるようです。このまま、管理している人に知らせてください。" });
@@ -53,10 +54,13 @@ export default function StaffLockCard({ shopId, locked, cast, castPw, castLine, 
           ? `パスワード${lineShop ? "と LINE の ID" : ""}は、お店のログインの人だけが見られます。`
           : `いまは、キャストさんのパスワード${lineShop ? "と LINE の ID" : ""}が、くわしい人には外から読めます。かけると、お店のログインの人だけになります。`}
       </div>
-      {locked && missing.length > 0 && (
-        <div style={{ ...S.note, color: "#C62828", fontWeight: 700, marginTop: 8 }}>パスワードがないので、希望シフトを出せない人：{missing.join("、")}</div>
+      {locked && lineShop && (
+        <div style={{ ...S.note, marginTop: 6 }}>LINE の登録がある人は、今までどおり出せます。新しく入った人と、LINE を変えた人は、最初の1回だけ、パスワードがいります（下の「編集」で決めて、伝えてください）。</div>
       )}
-      {locked && <div style={{ ...S.note, marginTop: 6 }}>前から使っているパスワードは、下の「編集」で、新しいものに変えると安心です。</div>}
+      {locked && missing.length > 0 && (
+        <div style={{ ...S.note, color: "#C62828", fontWeight: 700, marginTop: 8 }}>{lineShop ? "LINE の登録もパスワードもないので" : "パスワードがないので"}、いま、希望シフトを出せない人：{missing.join("、")}</div>
+      )}
+      {locked && hasPasswords && <div style={{ ...S.note, marginTop: 6 }}>前から使っているパスワードは、下の「編集」で、新しいものに変えると安心です。</div>}
       {msg && <div role="status" style={{ marginTop: 10, borderRadius: 8, padding: "8px 12px", fontSize: 12, fontWeight: 700, lineHeight: 1.6, background: msg.ok ? "#EAF7EC" : "#FFF0F0", color: msg.ok ? "#2E7D32" : "#C62828" }}>{msg.text}</div>}
       {locked
         ? <button style={S.sub} onClick={unlock} disabled={busy}>{busy ? "お待ちください…" : "鍵をはずす"}</button>

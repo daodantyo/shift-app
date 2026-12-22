@@ -1,5 +1,5 @@
 import {
-  castWithPw, castWithoutPassword, castWithoutPw, healUpdates, keyToPw, lineCastMap, lockConfirmText, lockUpdates,
+  castWithPw, castWithoutProof, castWithoutPw, healUpdates, keyToPw, lineCastMap, lockConfirmText, lockUpdates,
   outsideView, PW_MAX, pwOf, pwToKey, unlockUpdates,
 } from "./staff-lock";
 import { castRemovalPlan } from "./cast-remove";
@@ -54,9 +54,17 @@ describe("かける・はずす", () => {
     expect(lineCastMap({ 1: { castId: 1, lineUserId: "U" }, 2: { castId: 2, lineUserId: "U" } })).toEqual({ U: "1" });
   });
   test("パスワードがない人の名前・確認の文", () => {
-    expect(castWithoutPassword(castWithoutPw(cast), { 1: "abc123" })).toEqual(["れな", "みう"]);
-    expect(lockConfirmText(["れな"])).toMatch(/1人[\s\S]*・れな/);
+    expect(castWithoutProof(castWithoutPw(cast), { 1: "abc123" })).toEqual(["れな", "みう"]);
+    expect(lockConfirmText(["れな"])).toMatch(/パスワードがまだない人が、1人[\s\S]*・れな/);
     expect(lockConfirmText([])).toMatch(/全員/);
+  });
+  test("LINE を使うお店: LINE の登録がある人は、パスワードがなくても出せる", () => {
+    const noPw = castWithoutPw(cast);
+    expect(castWithoutProof(noPw, {}, castLine)).toEqual(["みう"]);
+    expect(castWithoutProof(noPw, { 1700000000000: "k" }, castLine)).toEqual([]);
+    expect(castWithoutProof(noPw, {}, { 1: { lineUserId: "" }, 2: null })).toEqual(["さくら", "れな", "みう"]);
+    expect(lockConfirmText(["みう"], true)).toMatch(/LINE の登録もパスワードもない人が、1人[\s\S]*・みう[\s\S]*最初の1回/);
+    expect(lockConfirmText([], true)).toMatch(/LINE の登録かパスワード/);
   });
   test("かけたあとに名簿へ入ったパスワードは、しまい直す。なければ何もしない", () => {
     expect(healUpdates(castWithoutPw(cast))).toBeNull();
