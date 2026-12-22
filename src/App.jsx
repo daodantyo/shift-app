@@ -20,6 +20,8 @@ import InterviewTab from "./InterviewTab";
 const CommissionApp = lazy(() => import("./commission/CommissionApp"));
 import { addMemoPlans } from "./memo";
 import { castRemovalPlan, removeCastConfirm } from "./cast-remove";
+import StaffLockCard from "./StaffLockCard";
+import { castWithPw, castWithoutPw, healUpdates, lockUpdates, PW_MAX, pwOf, pwToKey } from "./staff-lock";
 import { gcalUrl, monthIcs, icsFileName, monthPlans, pushPlansToGoogle } from "./gcal";
 import { GOOGLE_CLIENT_ID } from "./gcal-config";
 import { preloadGsi, requestGoogleToken, primaryCalendarName, googleErrorText, pushFailText, GOOGLE_WAIT_TEXT, GOOGLE_WARN_HELP } from "./gcal-google";
@@ -276,6 +278,10 @@ function CabShift({ user, shopId }) {
   const [statEditDateStr, setStatEditDateStr] = useState(null);
   const [castLine, setCastLine] = useState({}); // 名前↔LINE対応表
   const [lotteryData, setLotteryData] = useState({}); // 抽選の記録
+  // キャストさんのページの鍵(src/staff-lock.js)。null = まだ読んでいない。かかっているあいだ、パスワードは cast ではなく castPw にある
+  const [locked, setLocked] = useState(null);
+  const [castPw, setCastPw] = useState(null);
+  const lockReady = locked !== null && castPw !== null;
   const [lineModal, setLineModal] = useState(null); // LINE送信モーダル
   const [magnumModal, setMagnumModal] = useState(null); // マグナム書き出しの小さい窓 { start, days, code, shop, busy, msg }
   const [lineSending, setLineSending] = useState(false);
@@ -323,6 +329,19 @@ function CabShift({ user, shopId }) {
     return () => unsub();
   }, []);
 
+  // キャストさんのページの鍵と、パスワードの読み込み
+  useEffect(() => {
+    const u1 = onValue(ref(db, `${shopBase}/staffLock`), (s) => setLocked(s.val() === true));
+    const u2 = onValue(ref(db, `${shopBase}/castPw`), (s) => setCastPw(s.val() || {}));
+    return () => { u1(); u2(); };
+  }, []);
+  // 鍵をかけたあとに、名簿へパスワードが入ってしまったら(古い画面で保存した・バックアップを戻した)、しまい直す
+  useEffect(() => {
+    if (!locked || loading) return;
+    const heal = healUpdates(cast);
+    if (heal) update(ref(db, shopBase), heal).catch(() => {});
+  }, [locked, loading, cast]);
+
   // 抽選の記録を読み込む
   useEffect(() => {
     const lRef = ref(db, `${shopBase}/lottery`);
@@ -349,7 +368,8 @@ function CabShift({ user, shopId }) {
     const backup = {
       _backupVersion: 1,
       _createdAt: new Date().toISOString(),
-      cast, shifts, sales, stats, expenses, settings, schedule,
+      cast: locked ? castWithPw(cast, castPw) : cast, // 鍵をかけていても、ファイルの形は、今までと同じ
+      shifts, sales, stats, expenses, settings, schedule,
       shiftRequests: requests,
       castLine,
     };
@@ -385,7 +405,11 @@ function CabShift({ user, shopId }) {
         settings: data.settings || { showConfirmedShifts: true },
         schedule: data.schedule || {},
       };
+      // 鍵がかかっているときは、ファイルの中のパスワードを、名簿ではなく、お店だけが読める場所に入れる
+      const lockedPart = locked ? lockUpdates({ cast: payload.cast, castPw: {}, castLine: data.castLine || castLine }) : null;
+      if (lockedPart) payload.cast = lockedPart["data/cast"];
       set(ref(db, `${shopBase}/data`), payload);
+      if (lockedPart) update(ref(db, shopBase), lockedPart);
       if (data.shiftRequests) set(ref(db, `${shopBase}/shiftRequests`), data.shiftRequests);
       if (data.castLine) set(ref(db, `${shopBase}/castLine`), data.castLine);
       alert("復元しました！画面を再読み込みします。");
@@ -444,7 +468,7 @@ function CabShift({ user, shopId }) {
 
   // 1日1回、パソコンでアプリを開いたときだけ自動バックアップ(スマホは除外)
   useEffect(() => {
-    if (loading) return; // データ読み込み完了後だけ
+    if (loading || !lockReady) return; // データ読み込み完了後だけ(パスワードも読み終わってから)
     // ログイン済みの管理画面だけで実行する(ログイン前や、キャストの提出画面・閲覧ページでは動かさない)
     if (!isAdminScreen) return;
     // スマホ・タブレットでは自動バックアップしない(保存画面が邪魔になるため)
@@ -462,7 +486,10 @@ function CabShift({ user, shopId }) {
         try { localStorage.setItem("shiftapp_lastAutoBackup", todayKey); } catch {}
       }, 2000);
     }
-  }, [loading, isAdminScreen]);
+  }, [loading, lockReady, isAdminScreen]);
+
+  // LINE の送信窓口に渡す、お店のログインの証明(これがないと、窓口は送らない)
+  const lineHeaders = async () => ({ "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` });
 
   // アプリを開いたとき、今日の予定を管理者に1日1回だけ自動LINE送信
   useEffect(() => {
@@ -489,11 +516,11 @@ function CabShift({ user, shopId }) {
       plans.forEach(([, p]) => { lines.push(`${TYPE_EMOJI[p.type] || "📝"} ${p.text}`); });
       const text = lines.join("\n");
       setTimeout(() => {
-        fetch("/api/send-line", {
+        lineHeaders().then((headers) => fetch("/api/send-line", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({ shopId, toAdmin: true, text }),
-        }).catch(() => {});
+        })).catch(() => {});
       }, 3000);
     } catch (e) { /* 自動送信の失敗はアプリ本体に影響させない */ }
   }, [loading, isAdminScreen, fullFeatures]);
@@ -687,7 +714,7 @@ function CabShift({ user, shopId }) {
   const removeCast = (id) => {
     const member = cast.find((c) => c.id === id);
     if (!member) return;
-    const plan = castRemovalPlan(id, { cast, shifts, stats, requests, castLine, lottery: lotteryData });
+    const plan = castRemovalPlan(id, { cast, shifts, stats, requests, castLine, castPw, locked, lottery: lotteryData });
     if (!window.confirm(removeCastConfirm(member.name, plan.counts))) return;
     const before = { cast, shifts, stats };
     setCast(plan.newCast); setShifts(plan.newShifts); setStats(plan.newStats);
@@ -699,7 +726,22 @@ function CabShift({ user, shopId }) {
       window.alert("完全に削除できませんでした。通信を確かめて、もう一度おためしください。");
     });
   };
-  const saveEdit = () => { if (!editingCast) return; updateCast(cast.map((c) => c.id === editingCast.id ? editingCast : c)); setEditingCast(null); };
+  const passwordOf = (member) => (locked ? pwOf(castPw, member.id) : member.password || "");
+  const saveEdit = () => {
+    if (!editingCast) return;
+    const newCast = cast.map((c) => c.id === editingCast.id ? editingCast : c);
+    if (!locked) updateCast(newCast);
+    else {
+      // 鍵がかかっているあいだは、パスワードを、名簿と別の場所(お店だけが読める)に入れる
+      const clean = castWithoutPw(newCast);
+      setCast(clean);
+      update(ref(db, shopBase), { "data/cast": clean, [`castPw/${editingCast.id}`]: pwToKey(editingCast.password) || null }).then(() => {
+        setSaved(true);
+        setTimeout(() => setSaved(false), 1500);
+      }).catch(() => window.alert("保存できませんでした。通信を確かめて、もう一度おためしください。"));
+    }
+    setEditingCast(null);
+  };
   // キャストの並び順を上下に入れ替える
   const moveCast = (index, dir) => {
     const ni = index + dir;
@@ -1098,7 +1140,7 @@ function CabShift({ user, shopId }) {
       }));
       const res = await fetch("/api/send-line", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await lineHeaders(),
         body: JSON.stringify({ shopId, messages }),
       });
       const data = await res.json();
@@ -1131,11 +1173,11 @@ function CabShift({ user, shopId }) {
     });
     setShifts(newShifts);
     saveToFirebase({ shifts: newShifts });
-    update(ref(db, `${shopBase}/shiftRequests/${key}`), { status: "approved" });
+    update(ref(db, `${shopBase}/shiftRequests/${key}`), { status: "approved", pw: null }); // pw = 本人の確かめに使ったパスワード。もう要らない
   };
 
   const rejectRequest = (key) => {
-    update(ref(db, `${shopBase}/shiftRequests/${key}`), { status: "rejected" });
+    update(ref(db, `${shopBase}/shiftRequests/${key}`), { status: "rejected", pw: null });
   };
 
   const deleteRequest = (key) => {
@@ -2216,6 +2258,7 @@ function CabShift({ user, shopId }) {
         {tab === "cast" && (
           <div>
             <ShopSettings shopId={shopId} settings={settings} updateSettings={updateSettings} full={fullFeatures} />
+            {lockReady && <StaffLockCard shopId={shopId} locked={locked} cast={cast} castPw={castPw} castLine={castLine} lineShop={fullFeatures} />}
             <div style={{ background: "#fff", borderRadius: 14, padding: 16, marginBottom: 16, border: "2px solid #B7E4C7" }}>
               <div style={{ fontWeight: 700, fontSize: 14, color: "#4CAF50", marginBottom: 4 }}>💾 データのバックアップ</div>
               <div style={{ fontSize: 11, color: "#888", marginBottom: 12 }}>大事なデータを、まるごとファイルに保存できます。パソコンで開くと1日1回、自動でも保存されます。</div>
@@ -2255,7 +2298,7 @@ function CabShift({ user, shopId }) {
                   <div style={{ flex: 1, display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <input value={editingCast.name} onChange={(e) => setEditingCast({ ...editingCast, name: e.target.value })} style={{ flex: 1, minWidth: 120, border: "1.5px solid #FF8FAB", borderRadius: 8, padding: "8px 12px", fontSize: 14, outline: "none" }} />
                     <input placeholder="ランク(自由入力)" value={editingCast.rank} onChange={(e) => setEditingCast({ ...editingCast, rank: e.target.value })} style={{ border: "1.5px solid #FFD9E8", borderRadius: 8, padding: "8px 12px", fontSize: 14, outline: "none", background: "#fff", minWidth: 120 }} />
-                    <input placeholder="🔑 パスワード(半角英数)" value={editingCast.password || ""} onChange={(e) => setEditingCast({ ...editingCast, password: e.target.value })} style={{ border: "1.5px solid #FFC93C", borderRadius: 8, padding: "8px 12px", fontSize: 14, outline: "none", background: "#FFFDF5", minWidth: 150 }} />
+                    <input placeholder="🔑 パスワード(半角英数)" maxLength={PW_MAX} value={editingCast.password || ""} onChange={(e) => setEditingCast({ ...editingCast, password: e.target.value })} style={{ border: "1.5px solid #FFC93C", borderRadius: 8, padding: "8px 12px", fontSize: 14, outline: "none", background: "#FFFDF5", minWidth: 150 }} />
                     <button onClick={saveEdit} style={{ background: "#FF8FAB", color: "#fff", border: "none", borderRadius: 8, padding: "8px 16px", fontWeight: 700, cursor: "pointer" }}>保存</button>
                     <button onClick={() => setEditingCast(null)} style={{ background: "#FFF0F5", color: "#D4789F", border: "none", borderRadius: 8, padding: "8px 16px", fontWeight: 600, cursor: "pointer" }}>キャンセル</button>
                   </div>
@@ -2264,8 +2307,8 @@ function CabShift({ user, shopId }) {
                     <div style={{ flex: 1 }}>
                       <div style={{ fontWeight: 700, fontSize: 16 }}>{member.name}</div>
                       <div style={{ fontSize: 12, fontWeight: 700, color: rankColor(member.rank), marginTop: 2 }}>{member.rank}</div>
-                      <div style={{ fontSize: 11, marginTop: 3, fontWeight: 700, color: member.password ? "#c9971a" : "#FF6B6B" }}>
-                        🔑 {member.password ? member.password : "パスワード未設定"}
+                      <div style={{ fontSize: 11, marginTop: 3, fontWeight: 700, color: passwordOf(member) ? "#c9971a" : "#FF6B6B" }}>
+                        🔑 {passwordOf(member) || "パスワード未設定"}
                       </div>
                       <div style={{ fontSize: 11, marginTop: 3, fontWeight: 700, color: castLine[String(member.id)]?.lineUserId ? "#04A544" : "#aaa" }}>
                         {fullFeatures ? (castLine[String(member.id)]?.lineUserId ? "📩 LINE登録済み" : "📩 LINE未登録") : ""}
@@ -2276,7 +2319,7 @@ function CabShift({ user, shopId }) {
                         <span style={{ fontSize: 11, color: "#FF7A7A" }}>当日欠勤 {monthKekkinTotal(member.id)}回</span>
                       </div>
                     </div>
-                    <button onClick={() => setEditingCast({ ...member })} style={{ background: "#FFF0F5", border: "none", borderRadius: 8, padding: "8px 14px", cursor: "pointer", color: "#FF6B9D", fontWeight: 600, fontSize: 13 }}>編集</button>
+                    <button onClick={() => setEditingCast({ ...member, password: passwordOf(member) })} style={{ background: "#FFF0F5", border: "none", borderRadius: 8, padding: "8px 14px", cursor: "pointer", color: "#FF6B9D", fontWeight: 600, fontSize: 13 }}>編集</button>
                     <button onClick={() => removeCast(member.id)} style={{ background: "#fff0f0", border: "none", borderRadius: 8, padding: "8px 14px", cursor: "pointer", color: "#FF6B6B", fontWeight: 600, fontSize: 13 }}>完全に削除</button>
                   </>
                 )}

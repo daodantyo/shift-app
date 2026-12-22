@@ -15,6 +15,7 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const db = getDatabase(app);
+export const DB_URL = firebaseConfig.databaseURL;
 export const auth = getAuth(app);
 
 // 手元での動作確認用(REACT_APP_SKIP_VERIFY=1 のときだけ)。本番ビルドには入らない

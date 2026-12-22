@@ -58,12 +58,15 @@ export default function LotteryPage({ shopId }) {
 
   useEffect(() => {
     if (!profile || !profile.userId) return;
-    let castId = null;
-    get(ref(db, `${shopBase}/castLine`)).then((snap) => {
-      const cl = snap.val() || {};
-      for (const key in cl) {
-        if (cl[key] && cl[key].lineUserId === profile.userId) { castId = cl[key].castId; break; }
-      }
+    // この LINE の人が、どのキャストか。お店が鍵をかけていれば lineCast(自分の分だけ読める)、かけていなければ、今までどおり一覧から探す
+    const findCastId = async () => {
+      const own = await get(ref(db, `${shopBase}/lineCast/${profile.userId}`)).then((s) => s.val()).catch(() => null);
+      if (own) return own;
+      const cl = (await get(ref(db, `${shopBase}/castLine`))).val() || {};
+      const hit = Object.values(cl).find((v) => v && v.lineUserId === profile.userId);
+      return hit ? hit.castId : null;
+    };
+    findCastId().then((castId) => {
       if (!castId) return;
       get(ref(db, `${shopBase}/data/shifts`)).then((s2) => {
         const shifts = s2.val() || {};
@@ -134,8 +137,7 @@ export default function LotteryPage({ shopId }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             shopId,
-            toAdmin: true,
-            text: "🎉 抽選当選のお知らせ\n\n" + dname + "さんが「当日雑費全額無料」に当選しました！",
+            lotteryWin: { lineUserId: uid, day: todayKey() }, // 文は、窓口が、抽選の記録を見て作る
           }),
         });
       } catch (e) { /* noop */ }

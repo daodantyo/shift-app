@@ -2,6 +2,7 @@
 //  LINE送信窓口(Vercel サーバーレス関数)  ※お店ごとに対応
 //  ・通常: {shopId, messages:[{to, text}]} を指定した相手に送る
 //  ・管理者送信: {shopId, toAdmin:true, text:"..."} で、そのお店の管理者に送る
+//  ・抽選の当選: {shopId, lotteryWin:{lineUserId, day}} で、そのお店の管理者に、決まった文を送る
 //
 //  【お店ごとの鍵(トークン)の読み方】
 //   1. 環境変数 FIREBASE_SERVICE_ACCOUNT(Firebaseのサービスアカウント鍵JSON)があれば、
@@ -10,6 +11,9 @@
 //      → 最初のお店は、今までどおり環境変数だけで動く
 //
 //  【いたずら対策】
+//  ・通常の送信と管理者送信は、お店のログインの証明(Authorization: Bearer <IDトークン>)が必要。
+//    そのトークンで、そのお店だけが読める場所を読めるかを、データベースに聞いて確かめる
+//  ・抽選の当選は、ログインのないキャストのページから来る。文は受け取らず、抽選の記録が「当たり」のときだけ、決まった文を送る
 //  ・送り先は、希望シフトを提出したことのあるキャスト(castLine 登録済み)だけ
 //  ・1回に送れる人数と、文面の長さに上限を設ける
 // ============================================================
@@ -72,14 +76,14 @@ async function resolveShop(shopId) {
 }
 
 // 登録済みのLINE ID一覧を読む(読めなかったら null を返す = チェックをスキップ)
-async function loadRegisteredLineIds(path) {
+async function loadRegisteredLineIds(path, idToken) {
   try {
     let data = null;
     const db = await getAdminDb();
     if (db) {
       data = (await db.ref(path).get()).val();
     } else {
-      const r = await fetch(`${DB_URL}/${path}.json`);
+      const r = await fetch(`${DB_URL}/${path}.json?auth=${encodeURIComponent(idToken)}`);
       if (!r.ok) return null;
       data = await r.json();
     }
@@ -91,6 +95,34 @@ async function loadRegisteredLineIds(path) {
   } catch {
     return null;
   }
+}
+
+// お店のログインの証明か。中身が、そのお店の番号で、期限内で、そのお店だけが読める場所を、データベースが読ませてくれること
+async function isShopLogin(shopId, idToken) {
+  if (!shopId || !idToken || idToken.length > 4096) return false;
+  try {
+    const p = JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString("utf8"));
+    if (p.user_id !== shopId || !(p.exp * 1000 > Date.now())) return false;
+    const r = await fetch(`${DB_URL}/shops/${shopId}/loginCheck.json?auth=${encodeURIComponent(idToken)}`);
+    return r.status === 200;
+  } catch { return false; }
+}
+
+const readPublic = async (path) => {
+  const r = await fetch(`${DB_URL}/${path}.json`);
+  return r.ok ? r.json() : null;
+};
+
+// 抽選の当選のお知らせの文。記録が「当たり」でなければ null
+async function lotteryWinText(shopId, win) {
+  const uid = String((win && win.lineUserId) || ""), day = String((win && win.day) || "");
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(uid) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  if (Math.abs(Date.parse(`${day}T12:00:00+09:00`) - Date.now()) > 2 * 86400000) return null;
+  const rec = await readPublic(`shops/${shopId}/lottery/${uid}/${day}`);
+  if (!rec || rec.result !== "win") return null;
+  const name = String(rec.castName || "ゲスト").replace(/\s+/g, " ").slice(0, 40);
+  const unknown = (await readPublic(`shops/${shopId}/staffLock`)) === true && !(await readPublic(`shops/${shopId}/lineCast/${uid}`));
+  return `🎉 抽選当選のお知らせ\n\n${name}さんが「当日雑費全額無料」に当選しました！${unknown ? "\n\n(LINE の登録がない人です。本人か、確かめてください)" : ""}`;
 }
 
 async function pushLine(token, to, text) {
@@ -106,7 +138,7 @@ async function pushLine(token, to, text) {
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
 
   if (req.method === "OPTIONS") {
     return res.status(200).end();
@@ -135,6 +167,16 @@ export default async function handler(req, res) {
   const shopId = body.shopId ? String(body.shopId) : "";
   if (shopId && !isValidShopId(shopId)) {
     return res.status(400).json({ ok: false, error: "お店IDの形式が正しくありません" });
+  }
+
+  // お店のログインの確かめ(抽選の当選だけは、ログインなし。文は、こちらで作る)
+  const idToken = String((req.headers && req.headers.authorization) || "").replace(/^Bearer\s+/i, "");
+  if (body.lotteryWin) {
+    const text = shopId ? await lotteryWinText(shopId, body.lotteryWin).catch(() => null) : null;
+    if (!text) return res.status(400).json({ ok: false, error: "当選の記録がありません" });
+    body = { toAdmin: true, text };
+  } else if (!(await isShopLogin(shopId, idToken))) {
+    return res.status(401).json({ ok: false, error: "お店のログインが確かめられませんでした。画面を開き直して、もう一度おためしください" });
   }
 
   const shop = await resolveShop(shopId);
@@ -172,7 +214,7 @@ export default async function handler(req, res) {
   }
 
   // 登録済みのキャスト以外には送らない
-  const registered = await loadRegisteredLineIds(shop.castLinePath);
+  const registered = await loadRegisteredLineIds(shop.castLinePath, idToken);
 
   const results = [];
   for (const m of messages) {

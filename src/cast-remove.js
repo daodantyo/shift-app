@@ -3,14 +3,14 @@
 //
 // 消すもの(shops/<お店ID>/ の下):
 //   data/cast の名簿 ・ data/shifts/<ID>(出勤) ・ data/stats/<ID>(指名・ドリンク・売上)
-//   castLine/<ID>(LINE の登録) ・ shiftRequests の、その女性の希望シフト ・ lottery/<LINE の ID>(抽選の記録)
+//   castLine/<ID>(LINE の登録) ・ castPw/<ID>(パスワード) ・ lineCast/<LINE の ID> ・ shiftRequests の、その女性の希望シフト ・ lottery/<LINE の ID>(抽選の記録)
 // 消さないもの: 日ごとの売上合計(data/sales)・予定表(data/schedule)・「報酬」「面接」のデータ(別の名簿・別の置き場所)。
 
 const sid = (v) => String(v);
 const entries = (obj) => Object.entries(obj && typeof obj === "object" ? obj : {});
 
 // 消すものの一覧(updates は、shops/<お店ID> からの、相対パス → 値。null は、消す)と、確認の画面に出す数
-export function castRemovalPlan(castId, { cast, shifts, stats, requests, castLine, lottery } = {}) {
+export function castRemovalPlan(castId, { cast, shifts, stats, requests, castLine, castPw, locked, lottery } = {}) {
   const id = sid(castId);
   const list = Array.isArray(cast) ? cast : [];
   const newCast = list.filter((c) => c && sid(c.id) !== id);
@@ -28,6 +28,8 @@ export function castRemovalPlan(castId, { cast, shifts, stats, requests, castLin
   const line = entries(castLine).find(([k]) => k === id);
   if (line) updates[`castLine/${id}`] = null;
 
+  if (castPw && castPw[id]) updates[`castPw/${id}`] = null;
+
   const reqKeys = entries(requests).filter(([, r]) => r && sid(r.castId) === id).map(([k]) => k);
   for (const k of reqKeys) updates[`shiftRequests/${k}`] = null;
 
@@ -36,7 +38,9 @@ export function castRemovalPlan(castId, { cast, shifts, stats, requests, castLin
   let lotteryDays = 0;
   if (uid) {
     const keep = new Set(newCast.map((c) => sid(c.id)));
-    const sharedWithOther = entries(castLine).some(([k, v]) => k !== id && keep.has(k) && v && v.lineUserId === uid);
+    const other = entries(castLine).find(([k, v]) => k !== id && keep.has(k) && v && v.lineUserId === uid);
+    const sharedWithOther = !!other;
+    if (locked) updates[`lineCast/${uid}`] = other ? other[0] : null;
     if (!sharedWithOther && lottery && lottery[uid]) {
       updates[`lottery/${uid}`] = null;
       lotteryDays = entries(lottery[uid]).length;

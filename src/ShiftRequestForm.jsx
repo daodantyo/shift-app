@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 import liff from "@line/liff";
 import { db } from "./firebase";
-import { ref, push, onValue, set } from "firebase/database";
+import { ref, push, onValue, set, get } from "firebase/database";
+import { pwToKey } from "./staff-lock";
 
 const DAYS = ["月", "火", "水", "木", "金", "土", "日"];
 
@@ -92,9 +93,47 @@ export default function ShiftRequestForm({ shopId }) {
   const castPassword = (selectedCast && selectedCast.password) || "";
   // そのスマホで前に入れたパスワード(合っていれば入力を省略)
   const savedPw = typeof window !== "undefined" && selectedCastId ? localStorage.getItem("shiftReqPw_" + selectedCastId) : null;
-  // パスワードが未設定の子は、そのまま進める
-  const passOk = !castPassword || savedPw === castPassword;
-  const tryUnlock = () => {
+  // お店が「キャストさんのページの鍵」をかけているか(null = まだ読んでいない)。かかっているとき、パスワードは、このスマホには届かない。
+  // 合っているかだけを、データベースに聞く(src/staff-lock.js)
+  const [locked, setLocked] = useState(null);
+  const [verified, setVerified] = useState(null); // { castId, pw } 合っていたもの
+  const [checking, setChecking] = useState(false);
+  const rememberPw = (castId, pw) => { try { localStorage.setItem("shiftReqPw_" + castId, pw); } catch {} };
+  // パスワードが未設定の子は、そのまま進める(鍵がかかっていないときだけ)
+  const passOk = locked === null ? false : locked ? !!verified && verified.castId === selectedCastId : !castPassword || savedPw === castPassword;
+
+  // 鍵がかかっているとき: パスワードが合っているか聞く。"ok" / "wrong" / "error"(通信できない)
+  const askPassword = async (castId, pw) => {
+    const key = pwToKey(pw);
+    if (!key) return "wrong";
+    try { await get(ref(db, `${shopBase}/castCheck/${castId}/${key}`)); return "ok"; }
+    catch (e) { return /permission/i.test(String((e && (e.code || e.message)) || e)) ? "wrong" : "error"; }
+  };
+  useEffect(() => onValue(ref(db, `${shopBase}/staffLock`), (s) => setLocked(s.val() === true), () => setLocked(false)), [shopBase]);
+  // 前に入れたパスワードを覚えていれば、聞かずに確かめる
+  useEffect(() => {
+    if (!locked || !selectedCastId || !savedPw) return undefined;
+    let off = false;
+    setChecking(true);
+    askPassword(selectedCastId, savedPw).then((r) => {
+      if (off) return;
+      if (r === "ok") setVerified({ castId: selectedCastId, pw: savedPw.trim() });
+      setChecking(false);
+    });
+    return () => { off = true; setChecking(false); };
+  }, [locked, selectedCastId]);
+
+  const tryUnlock = async () => {
+    if (locked) {
+      const pw = castPwInput.trim();
+      if (checking || !pw) return;
+      setChecking(true); setPwError("");
+      const r = await askPassword(selectedCastId, pw);
+      setChecking(false);
+      if (r === "ok") { rememberPw(selectedCastId, pw); setVerified({ castId: selectedCastId, pw }); setCastPwInput(""); }
+      else { setPwError(r === "error" ? "通信できませんでした。もう一度押してください" : "パスワードがちがうか、まだ決まっていません。お店に聞いてください"); if (r === "wrong") setCastPwInput(""); }
+      return;
+    }
     if (castPwInput.trim() === castPassword) {
       localStorage.setItem("shiftReqPw_" + selectedCastId, castPassword);
       setCastPwInput("");
@@ -194,6 +233,8 @@ export default function ShiftRequestForm({ shopId }) {
     }
     setError("");
     setSubmitting(true);
+    // 鍵がかかっているときは、本人の確かめのために、合っていたパスワードをつけて送る(お店のログインだけが読める場所に入る)
+    const proof = locked && verified ? { pw: pwToKey(verified.pw) } : {};
     // お知らせLINE送信用:この子の名前とLINEの対応を1か所にまとめて保存(最新の1件だけ残す)
     if (profile?.userId) {
       set(ref(db, `${shopBase}/castLine/${selectedCastId}`), {
@@ -202,7 +243,8 @@ export default function ShiftRequestForm({ shopId }) {
         lineUserId: profile.userId,
         lineName: profile.displayName || "",
         updatedAt: Date.now(),
-      }).catch(() => {});
+        ...proof,
+      }).then(() => (locked ? set(ref(db, `${shopBase}/lineCast/${profile.userId}`), String(selectedCastId)) : null)).catch(() => {});
     }
     const requestsRef = ref(db, `${shopBase}/shiftRequests`);
     push(requestsRef, {
@@ -214,6 +256,7 @@ export default function ShiftRequestForm({ shopId }) {
       entries,
       createdAt: Date.now(),
       status: "pending",
+      ...proof,
     })
       .then(() => {
         setSubmitting(false);
@@ -221,9 +264,16 @@ export default function ShiftRequestForm({ shopId }) {
         // 完了メッセージが見えるように、画面をいちばん上に戻す
         window.scrollTo(0, 0);
       })
-      .catch(() => {
+      .catch((e) => {
         // 保存に失敗したら、はっきり知らせてもう一度押せるようにする
         setSubmitting(false);
+        if (locked && /permission/i.test(String((e && (e.code || e.message)) || e))) {
+          // 開いているあいだに、お店がパスワードを変えた。もう一度、入れてもらう(選んだ日と時間は、消さない)
+          setVerified(null);
+          setPwError("パスワードが変わったようです。お店に聞いて、もう一度入れてください");
+          window.scrollTo(0, 0);
+          return;
+        }
         setError("送信できませんでした。電波の良い場所で、もう一度「送信する」を押してください。");
       });
   };
@@ -381,7 +431,10 @@ export default function ShiftRequestForm({ shopId }) {
       </div>
 
       {/* 名前を選んだあとのパスワード確認 */}
-      {selectedCastId && !passOk && (
+      {selectedCastId && !passOk && locked === null && (
+        <div style={{ textAlign: "center", color: "#D4789F", padding: 16 }}>読み込み中...</div>
+      )}
+      {selectedCastId && !passOk && locked !== null && (
         <div style={{ background: "#fff", borderRadius: 14, padding: "20px 18px", marginBottom: 16, border: "2px solid #FFC93C" }}>
           <div style={{ textAlign: "center", fontSize: 28, marginBottom: 4 }}>🔑</div>
           <div style={{ textAlign: "center", fontWeight: 800, fontSize: 15, color: "#5C3344", marginBottom: 2 }}>
@@ -399,9 +452,10 @@ export default function ShiftRequestForm({ shopId }) {
           {pwError && <div style={{ color: "#FF6B6B", fontSize: 12, textAlign: "center", marginTop: 8, fontWeight: 700 }}>{pwError}</div>}
           <button
             onClick={tryUnlock}
+            disabled={checking}
             style={{ width: "100%", marginTop: 14, padding: 13, borderRadius: 10, border: "none", background: "linear-gradient(135deg, #FF8FAB, #FF6B9D)", color: "#fff", fontWeight: 800, fontSize: 15, cursor: "pointer" }}
           >
-            すすむ
+            {checking ? "たしかめています…" : "すすむ"}
           </button>
           <div style={{ textAlign: "center", fontSize: 11, color: "#FFB6D5", marginTop: 12 }}>一度入れたら次回からは省略されます</div>
         </div>

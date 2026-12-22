@@ -1,17 +1,53 @@
+// ============================================================
+//  このファイルは、シフトアプリの分だけの控えです。このまま貼らないでください(わざと、公開できない形にしてあります)。
+//
+//  Firebase の「ルール」は、1枚を、いくつものアプリで使っています。
+//  片方の分だけを貼ると、ほかのアプリの鍵が外れて、だれでも読める状態になります(2026年に、一度起きました)。
+//  直すときは、いま公開されているルールの全文をもとに、下の部分だけを入れかえてください。
+// ============================================================
 {
   "rules": {
+    <<<ここに、いま公開されている "commissionApp" と "car-kanri" の部分を、そのまま入れる>>>,
     "shops": {
       "$shopId": {
-        ".read": "auth != null && auth.uid == $shopId",
-        ".write": "auth != null && auth.uid == $shopId",
+        ".read": "auth != null && auth.uid === $shopId",
+        ".write": "auth != null && auth.uid === $shopId",
         "data": {
           "cast": { ".read": true },
           "shifts": { ".read": true },
           "settings": { ".read": true }
         },
-        "shiftRequests": { ".write": true },
-        "castLine": { ".read": true, ".write": true },
-        "lottery": { ".read": true, ".write": true }
+        "staffLock": { ".read": true },
+        "castCheck": {
+          "$castId": {
+            "$pw": { ".read": "root.child('shops/' + $shopId + '/castPw/' + $castId).val() === $pw" }
+          }
+        },
+        "shiftRequests": {
+          "$id": {
+            ".write": "!data.exists() && newData.child('status').val() === 'pending' && newData.hasChild('castId') && (root.child('shops/' + $shopId + '/staffLock').val() !== true || (newData.child('castId').isString() && newData.child('pw').isString() && newData.child('pw').val() === root.child('shops/' + $shopId + '/castPw/' + newData.child('castId').val()).val()))"
+          }
+        },
+        "castLine": {
+          ".read": "root.child('shops/' + $shopId + '/staffLock').val() !== true",
+          "$castId": {
+            ".write": "newData.child('lineUserId').isString() && newData.hasChild('castId') && (root.child('shops/' + $shopId + '/staffLock').val() !== true || (newData.child('pw').isString() && newData.child('pw').val() === root.child('shops/' + $shopId + '/castPw/' + $castId).val()))"
+          }
+        },
+        "lineCast": {
+          "$lineId": {
+            ".read": true,
+            ".write": "newData.isString() && root.child('shops/' + $shopId + '/staffLock').val() === true && root.child('shops/' + $shopId + '/castLine/' + newData.val() + '/lineUserId').val() === $lineId"
+          }
+        },
+        "lottery": {
+          "$lineId": {
+            "$day": {
+              ".read": true,
+              ".write": "!data.exists() && newData.hasChild('result')"
+            }
+          }
+        }
       }
     },
     "config": {
@@ -19,13 +55,9 @@
       "defaultShopId": { ".write": "auth != null && !data.exists()" },
       "migratedTo": { ".write": "auth != null && !data.exists()" }
     },
-    "shiftapp": { ".read": "auth != null", ".write": "auth != null" },
-    "shiftRequests": { ".read": "auth != null", ".write": "auth != null" },
-    "castLine": { ".read": "auth != null", ".write": "auth != null" },
-    "lottery": { ".read": "auth != null", ".write": "auth != null" },
-    "$other": {
-      ".read": "$other !== 'commissionApp'",
-      ".write": "$other !== 'commissionApp'"
-    }
+    "shiftapp": { ".read": "auth != null && root.child('config/migratedTo').val() === auth.uid" },
+    "shiftRequests": { ".read": "auth != null && root.child('config/migratedTo').val() === auth.uid" },
+    "castLine": { ".read": "auth != null && root.child('config/migratedTo').val() === auth.uid" },
+    "lottery": { ".read": "auth != null && root.child('config/migratedTo').val() === auth.uid" }
   }
 }
