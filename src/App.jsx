@@ -15,6 +15,8 @@ import {
   magnumTable, parseYmd, saveMagnumPrefs, ymd as magnumYmd,
 } from "./magnum";
 import { isLineBrowser } from "./commission/env";
+import ShiftNoticeCard from "./ShiftNoticeCard";
+import { noticeLines, noticeToSave } from "./shift-notice";
 import InterviewTab from "./InterviewTab";
 // 「報酬」タブ(旧・報酬管理)。Excel や PDF の重い部品を含むので、開いたときだけ読み込む
 const CommissionApp = lazy(() => import("./commission/CommissionApp"));
@@ -606,6 +608,13 @@ function CabShift({ user, shopId }) {
   const updateStats = (newStats) => { setStats(newStats); saveToFirebase({ stats: newStats }); };
   const updateExpenses = (newExpenses) => { setExpenses(newExpenses); saveToFirebase({ expenses: newExpenses }); };
   const updateSettings = (newSettings) => { setSettings(newSettings); saveToFirebase({ settings: newSettings }); };
+  // シフトLINEのお知らせ文だけを、保存する(ほかの設定には、触らない)。空なら項目ごと消えて、これまでの文に戻る
+  const saveShiftNotice = (text) => {
+    const t = noticeToSave(text);
+    return update(ref(db, `${shopBase}/data/settings`), { shiftNotice: t }).then(() => {
+      setSettings((s) => { const n = { ...s }; if (t) n.shiftNotice = t; else delete n.shiftNotice; return n; });
+    });
+  };
 
   const getExpenseList = (dateStr) => {
     const obj = expenses[dateStr] || {};
@@ -1030,12 +1039,8 @@ function CabShift({ user, shopId }) {
       lines.push(`出勤 ${workDays}日 / 全${days.length}日`);
     }
     lines.push("");
-    lines.push("【シフトについてのお知らせ🌸】");
-    lines.push("シフト確定後の当日欠勤・急な変更がありますと、お店の運営や他のスタッフのシフトに大きな影響が出てしまいます。");
-    lines.push("そのため、今後は当日欠勤や急な変更が多い方につきましては、シフトを減らす・シフト確定が難しくなる場合があります。");
-    lines.push("また、店舗の運営状況により、確定後のシフトについてもお店の都合で変更またはキャンセルをお願いする場合があります。");
-    lines.push("やむを得ない事情でお休みされる場合は、できる限り前日の15:00までにご連絡をお願いいたします。");
-    lines.push("皆さんが気持ちよく働ける環境と、円滑な店舗運営のため、ご理解・ご協力をよろしくお願いいたします🌸");
+    // お知らせ文: お店が「希望シフト」タブで書いた文(settings.shiftNotice)。空なら、これまでの文(src/shift-notice.js)
+    noticeLines(settings).forEach((l) => lines.push(l));
     return lines.join("\n");
   };
 
@@ -2374,6 +2379,9 @@ function CabShift({ user, shopId }) {
                 />
               </button>
             </div>
+
+            {/* シフトLINEのお知らせ文(LINE送信と同じく、フル機能のお店だけ) */}
+            {fullFeatures && <ShiftNoticeCard value={settings.shiftNotice} onSave={saveShiftNotice} />}
 
             {/* 抽選・LINE送信は、フル機能のお店(自分のお店)だけ */}
             {fullFeatures && (
